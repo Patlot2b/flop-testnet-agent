@@ -1,0 +1,65 @@
+name: FLOP Testnet faucet claim
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flop-testnet-faucet-claim
+  cancel-in-progress: false
+
+jobs:
+  claim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate secrets and prepare encrypted keystore
+        shell: bash
+        env:
+          FLOP_KEYSTORE_JSON: ${{ secrets.FLOP_KEYSTORE_JSON }}
+          FLOP_PW: ${{ secrets.FLOP_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "${FLOP_KEYSTORE_JSON}" || -z "${FLOP_PW}" ]]; then
+            echo "::error::Add repository Actions secrets FLOP_KEYSTORE_JSON and FLOP_KEY_PASSWORD before running this workflow."
+            exit 1
+          fi
+
+          KEYSTORE_PATH="$RUNNER_TEMP/flop-testnet-wallet.json"
+          umask 077
+          printf '%s' "$FLOP_KEYSTORE_JSON" > "$KEYSTORE_PATH"
+          python - "$KEYSTORE_PATH" <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          data = json.loads(p.read_text())
+          required = {"address", "encoded", "encoding"}
+          missing = required - data.keys()
+          if missing:
+              raise SystemExit("Keystore is not a standard encrypted Polkadot JSON keystore; missing: " + ", ".join(sorted(missing)))
+          if not isinstance(data["encoding"], dict):
+              raise SystemExit("Keystore encoding field is not an object.")
+          print("Encrypted keystore structure validated; wallet details were not printed.")
+          PY
+          echo "FLOP_KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+
+      - name: Submit signed Testnet faucet claim
+        shell: bash
+        env:
+          FLOP_PW: ${{ secrets.FLOP_KEY_PASSWORD }}
+          FLOP_KEYSTORE_PATH: ${{ runner.temp }}/flop-testnet-wallet.json
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$FLOP_KEYSTORE_PATH"' EXIT
+          npx --yes --package @flop-labs/cli@0.11.0 flop \
+            --network testnet \
+            --keystore "$FLOP_KEYSTORE_PATH" \
+            --password-env FLOP_PW \
+            --output agent \
+            faucet request
