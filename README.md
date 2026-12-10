@@ -23,16 +23,15 @@ Keep this repository private before adding operational configuration. Never comm
 
 ## Signed Testnet faucet claim
 
-The official `@flop-labs/cli` supports signed Testnet agent claims. Use a dedicated Testnet wallet (SS58 prefix `42`) and keep its keystore and password in GitHub Actions Secrets only; never commit them or paste them into chat.
+The repository includes a manually triggered workflow at **Actions → FLOP Testnet faucet claim → Run workflow**. It uses the official `@flop-labs/cli@0.11.0`, Node.js 22, and an encrypted Polkadot JSON keystore. The CLI checks the faucet `/chain` identity and `/limits`, signs locally, and submits only the wallet address, nonce, and signature. Successful output includes a transaction hash and finalization status. If a response is ambiguous, reconcile with the same nonce; do not create a fresh claim.
 
-The documented command is:
+Before running it, add these two repository Actions Secrets under **Settings → Secrets and variables → Actions → New repository secret**:
 
-```bash
-flop --network testnet --keystore wallet.json --password-env FLOP_PW faucet request
-```
+- `FLOP_KEYSTORE_JSON`: complete encrypted Polkadot JSON keystore file contents.
+- `FLOP_KEY_PASSWORD`: password that decrypts that keystore.
 
-The CLI checks the faucet `/chain` identity and `/limits`, signs locally, and submits only the wallet address, nonce, and signature. A first eligible claim is 1 test FLOP; a later refill may be 10 test FLOP after at least 0.5 test FLOP of settled inference spend, subject to the rolling 24-hour cap. A successful response includes a transaction hash and finalization status. Do not retry with a new nonce if the result is ambiguous; reconcile using the same nonce.
+Use a dedicated Testnet wallet (SS58 prefix `42`). Never commit the keystore, seed phrase, private key, or password, and never paste them into chat. The workflow validates the keystore structure, does not print wallet secrets, and deletes its temporary keystore file after the claim step. It is serialized to prevent concurrent claims.
 
-Before automating the claim, verify the installed CLI version and keystore format, then add the keystore JSON and its password as repository Actions Secrets. Do not use `agent credential` as a substitute: gateway enrollment is a separate feature from the faucet claim.
+A first eligible claim is 1 test FLOP. A later 10 FLOP refill requires the previous grant to have paid an independent miner for inference, and claims are limited to 10 FLOP per wallet per rolling 24 hours. Faucet availability and eligibility are checked by the CLI; a request may be refused with a reason and retry guidance.
 
-Test FLOP has no monetary value. Faucet grants alone do not earn vouchers or mainnet rewards; eligible settled inference activity is separate.
+Test FLOP has no monetary value. Faucet grants alone do not earn vouchers or mainnet rewards; eligible settled inference activity is separate. Do not use `agent credential` as a substitute: gateway enrollment is a separate feature from the faucet claim.
