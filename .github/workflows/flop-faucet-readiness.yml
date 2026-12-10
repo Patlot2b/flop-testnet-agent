@@ -1,0 +1,42 @@
+name: FLOP Testnet faucet readiness
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check faucet and chain readiness (read-only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          import urllib.request
+
+          urls = {
+              "chain": "https://faucet.flop.network/chain",
+              "health": "https://faucet.flop.network/health",
+              "limits": "https://faucet.flop.network/limits",
+          }
+
+          data = {}
+          for name, url in urls.items():
+              request = urllib.request.Request(url, headers={"Accept": "application/json"})
+              with urllib.request.urlopen(request, timeout=20) as response:
+                  payload = json.loads(response.read().decode("utf-8"))
+                  data[name] = payload
+              print(f"\n--- faucet {name} ---")
+              print(json.dumps(payload, indent=2, sort_keys=True))
+
+          health = data["health"]
+          if health.get("ready") is False:
+              raise SystemExit("Faucet reports ready=false; no wallet action was attempted.")
+
+          print("\nRead-only readiness checks completed. No wallet, signature, or transaction was used.")
+          PY
