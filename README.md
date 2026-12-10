@@ -12,9 +12,10 @@ A GitHub Actions starter for safely checking FLOP Testnet before wallet operatio
 
 ## Run
 
-Open **Actions → FLOP Testnet network check → Run workflow**.
+1. Open **Actions → FLOP Testnet network check → Run workflow** to verify block zero against the published genesis hash.
+2. Open **Actions → FLOP Testnet faucet readiness → Run workflow** to inspect the faucet's `/chain`, `/health`, and `/limits` endpoints.
 
-This first workflow is read-only. It verifies block zero against the published genesis hash. It does not request funds, sign transactions, or expose private keys.
+Both workflows are read-only. They do not request funds, sign transactions, or use wallet secrets.
 
 ## Wallet security
 
@@ -22,4 +23,4 @@ Keep this repository private before adding operational configuration. Never comm
 
 ## Next step
 
-After network verification, add the official FLOP CLI/SDK flow for signed faucet claims and miner sessions, with credentials stored only in GitHub Actions Secrets.
+Do not add a wallet or secrets while this repository is public. Change it to **Private** first. The signed Testnet faucet claim is deliberately not automated yet: verify the current official CLI/SDK support and faucet readiness before enabling any signing step. Never run `agent credential` blindly; current Testnet documentation/issues report that gateway wallet enrollment may be unavailable.
