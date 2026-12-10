@@ -1,0 +1,34 @@
+name: FLOP Testnet network check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/flop-network-check.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  verify-testnet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Verify FLOP Testnet genesis
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPECTED="0x918abd58fb16306b30ef3886514cfaebffecb4de43e82b6f8ec4795c43cfd800"
+          RESPONSE="$(curl --fail --silent --show-error \
+            -H 'Content-Type: application/json' \
+            --data '{"jsonrpc":"2.0","id":1,"method":"chain_getBlockHash","params":[0]}' \
+            https://testnet.flop.network/)"
+          ACTUAL="$(node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const j=JSON.parse(s);if(j.error)throw Error(JSON.stringify(j.error));if(typeof j.result!=="string")throw Error("Missing JSON-RPC result");process.stdout.write(j.result)})' <<< "$RESPONSE")"
+          echo "Expected genesis: $EXPECTED"
+          echo "Actual genesis:   $ACTUAL"
+          test "$ACTUAL" = "$EXPECTED" || { echo "::error::FLOP Testnet genesis mismatch"; exit 1; }
+          echo "FLOP Testnet identity verified."
