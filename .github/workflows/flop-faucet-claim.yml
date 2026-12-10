@@ -13,7 +13,7 @@ concurrency:
 jobs:
   claim:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -32,14 +32,76 @@ jobs:
           fi
           echo "Private-key secret is present; its value will not be printed."
 
-      - name: Submit signed Testnet faucet claim
+      - name: Submit signed Testnet faucet claim (retry temporary capacity errors)
         shell: bash
         env:
           FLOP_SIGNER: ${{ secrets.FLOP_PRIVATE_KEY }}
         run: |
           set -euo pipefail
+          output_file="$(mktemp)"
+          trap 'rm -f "$output_file"' EXIT
+
           npx --yes --package @flop-labs/cli@0.11.0 flop \
             --network testnet \
             --signer "$FLOP_SIGNER" \
             --output agent \
-            faucet request
+            faucet request >"$output_file" 2>&1 || true
+
+          for attempt in 1 2 3; do
+            cat "$output_file"
+            result="$(node -e '
+              const fs = require("fs");
+              const s = fs.readFileSync(process.argv[1], "utf8");
+              const lines = s.split(/\r?\n/).filter(Boolean);
+              let obj = null;
+              for (const line of lines.reverse()) {
+                try { obj = JSON.parse(line); break; } catch {}
+              }
+              if (!obj) process.exit(2);
+              process.stdout.write(JSON.stringify({
+                ok: obj.ok === true,
+                retryable: obj.retryable === true,
+                reason: obj.reason || "",
+                address: obj.address || "",
+                nonce: obj.nonce || "",
+                wait: Number(obj.retry_after_seconds || 0)
+              }));
+            ' "$output_file")" || {
+              echo "::error::Faucet CLI returned an unrecognized response."
+              exit 1
+            }
+
+            ok="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).ok))' "$result")"
+            if [[ "$ok" == "true" ]]; then
+              echo "Faucet claim accepted by the CLI."
+              exit 0
+            fi
+
+            retryable="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).retryable))' "$result")"
+            reason="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).reason)' "$result")"
+            if [[ "$retryable" != "true" || "$reason" != "faucet_busy" || "$attempt" -eq 3 ]]; then
+              echo "::error::Faucet claim was not accepted; no success is being reported."
+              exit 1
+            fi
+
+            address="$(node -e 'process.stdout.write(JSON.parse(process.argv[1]).address)' "$result")"
+            nonce="$(node -e 'process.stdout.write(String(BigInt(JSON.parse(process.argv[1]).nonce) + 1n))' "$result")"
+            wait="$(node -e 'process.stdout.write(String(JSON.parse(process.argv[1]).wait))' "$result")"
+            if [[ -z "$address" || -z "$nonce" ]]; then
+              echo "::error::Retry response did not include the required address and nonce."
+              exit 1
+            fi
+            if [[ "$wait" -lt 1 ]]; then wait=35; fi
+            echo "Faucet capacity is full. Waiting ${wait}s before retry ${attempt}/3."
+            sleep "$wait"
+
+            : >"$output_file"
+            npx --yes --package @flop-labs/cli@0.11.0 flop \
+              --network testnet \
+              --signer "$FLOP_SIGNER" \
+              --output agent \
+              faucet request "$address" --nonce "$nonce" >"$output_file" 2>&1 || true
+          done
+
+          echo "::error::Retry limit reached."
+          exit 1
