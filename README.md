@@ -23,14 +23,9 @@ Keep this repository private before adding operational configuration. Never comm
 
 ## Signed Testnet faucet claim
 
-The repository includes a manually triggered workflow at **Actions → FLOP Testnet faucet claim → Run workflow**. It uses the official `@flop-labs/cli@0.11.0`, Node.js 22, and an encrypted Polkadot JSON keystore. The CLI checks the faucet `/chain` identity and `/limits`, signs locally, and submits only the wallet address, nonce, and signature. Successful output includes a transaction hash and finalization status. If a response is ambiguous, reconcile with the same nonce; do not create a fresh claim.
+Run **Actions → FLOP Testnet faucet claim → Run workflow** to submit a signed Testnet faucet request. The workflow uses Node.js 22 and `@flop-labs/cli@0.11.0`, signing locally with the `FLOP_PRIVATE_KEY` repository Actions Secret. Add that secret under **Settings → Secrets and variables → Actions → New repository secret**.
 
-Before running it, add these two repository Actions Secrets under **Settings → Secrets and variables → Actions → New repository secret**:
-
-- `FLOP_KEYSTORE_JSON`: complete encrypted Polkadot JSON keystore file contents.
-- `FLOP_KEY_PASSWORD`: password that decrypts that keystore.
-
-Use a dedicated Testnet wallet (SS58 prefix `42`). Never commit the keystore, seed phrase, private key, or password, and never paste them into chat. The workflow validates the keystore structure, does not print wallet secrets, and deletes its temporary keystore file after the claim step. It is serialized to prevent concurrent claims.
+Use a dedicated Testnet wallet (SS58 prefix `42`). Never commit or paste the private key, seed phrase, or password into chat or logs. The workflow checks that the secret exists without printing it, serializes claims to prevent concurrent runs, and makes bounded retries only for an explicit `faucet_busy` refusal. It waits for the supplied retry delay and advances the nonce for that refusal. Other errors stop the workflow. If a response is lost or times out ambiguously, reconcile the original claim with its same nonce; do not blindly create another claim.
 
 A first eligible claim is 1 test FLOP. A later 10 FLOP refill requires the previous grant to have paid an independent miner for inference, and claims are limited to 10 FLOP per wallet per rolling 24 hours. Faucet availability and eligibility are checked by the CLI; a request may be refused with a reason and retry guidance.
 
