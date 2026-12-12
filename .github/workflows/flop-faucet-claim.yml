@@ -1,8 +1,6 @@
 name: FLOP Testnet faucet claim
 
 on:
-  schedule:
-    - cron: "0 1 * * *" # 08:00 WIB (01:00 UTC)
   workflow_dispatch:
 
 permissions:
