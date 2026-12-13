@@ -40,17 +40,29 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          npx --yes --package @flop-labs/cli@0.11.1 flop \
-            --network testnet --rpc-timeout 120000 \
-            --signer "$FLOP_SIGNER" \
-            session run --via auto \
-            --indexer https://mailbox.testnet.flop.network \
-            --miner 5DUMd7dzwk8327tPx6TpXc2xJuLvbkLzMbfE17qxKhQCxuEz \
-            --endpoint https://m60.flopmesh.com \
-            --model qwen/qwen3-14b \
-            --max-flop 0.5 --max-tokens 512 --max-duration 1200 \
-            --prompt "Jelaskan secara rinci cara kerja proof-of-inference di Flop Network, bagaimana compute channel escrow dibuka dan di-settle, apa peran miner dan validator, dan bedanya dengan mining GPU biasa. Beri contoh alur satu request dari agen sampai pembayaran miner selesai." \
-            --json
+          for i in $(seq 1 27); do
+            mult=$(curl -fsS https://flopagent.tech/api/miners | jq -r '.feeMultiplier // empty')
+            echo "fee check $i: multiplier=$mult"
+            low=$(awk -v m="$mult" 'BEGIN { print (m != "" && m + 0 <= 8) ? 1 : 0 }')
+            if [ "$low" = "1" ]; then
+              echo "Low fee window, opening session"
+              npx --yes --package @flop-labs/cli@0.11.1 flop \
+                --network testnet --rpc-timeout 120000 \
+                --signer "$FLOP_SIGNER" \
+                session run --via auto \
+                --indexer https://mailbox.testnet.flop.network \
+                --miner 5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC \
+                --endpoint https://m58.flopmesh.com \
+                --model qwen/qwen3-14b \
+                --max-flop 0.5 --max-tokens 512 --max-duration 1200 \
+                --prompt "Explain in detail how proof-of-inference works on Flop Network, how a compute channel escrow is opened and settled, what roles miners and validators play, and how it differs from ordinary GPU mining. Give an example flow of one request from an agent until the miner payment is completed." \
+                --json
+              exit $?
+            fi
+            sleep 120
+          done
+          echo "No low-fee window within about 54 minutes; nothing submitted"
+          exit 1
 
       - name: Balance after spend
         if: always()
