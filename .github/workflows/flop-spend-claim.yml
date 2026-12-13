@@ -43,7 +43,7 @@ jobs:
           npx --yes --package @flop-labs/cli@0.11.1 flop \
             --network testnet --rpc-timeout 120000 \
             --signer "$FLOP_SIGNER" \
-            session run --via offer \
+            session run --via auto \
             --indexer https://mailbox.testnet.flop.network \
             --miner 5DUMd7dzwk8327tPx6TpXc2xJuLvbkLzMbfE17qxKhQCxuEz \
             --endpoint https://m60.flopmesh.com \
