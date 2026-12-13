@@ -43,7 +43,7 @@ jobs:
           npx --yes --package @flop-labs/cli@0.11.1 flop \
             --network testnet --rpc-timeout 60000 \
             --signer "$FLOP_SIGNER" \
-            chat --max-flop 0.5 --json \
+            chat --model qwen/qwen2.5-14b-instruct --max-flop 0.5 --json \
             "Jelaskan secara rinci cara kerja proof-of-inference di Flop Network, bagaimana compute channel escrow dibuka dan di-settle, apa peran miner dan validator, dan bedanya dengan mining GPU biasa. Beri contoh alur satu request dari agen sampai pembayaran miner selesai."
 
       - name: Balance after spend
