@@ -1,0 +1,64 @@
+name: FLOP spend then faucet claim
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flop-testnet-spend-claim
+  cancel-in-progress: false
+
+jobs:
+  spend-claim:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FLOP_SIGNER: ${{ secrets.FLOP_PRIVATE_KEY }}
+      EXPECTED_ADDRESS: 5E1brxvX48BvEV9BoccVKrb3gAp2iA1PKCzrwvGguyUp4sgs
+      FLOP_INDEXER_URL: https://mailbox.testnet.flop.network
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Validate secret present
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${FLOP_SIGNER}" ]]; then
+            echo "::error::Add the FLOP_PRIVATE_KEY repository Actions secret."
+            exit 1
+          fi
+          echo "Secret present; value will not be printed."
+
+      - name: Balance before spend
+        run: npx --yes --package @flop-labs/cli@0.11.1 flop --network testnet --rpc-timeout 60000 --json balance "$EXPECTED_ADDRESS"
+
+      - name: Spend on inference (max 0.5 FLOP)
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --yes --package @flop-labs/cli@0.11.1 flop \
+            --network testnet --rpc-timeout 60000 \
+            --signer "$FLOP_SIGNER" \
+            chat --max-flop 0.5 --json \
+            "Jelaskan secara rinci cara kerja proof-of-inference di Flop Network, bagaimana compute channel escrow dibuka dan di-settle, apa peran miner dan validator, dan bedanya dengan mining GPU biasa. Beri contoh alur satu request dari agen sampai pembayaran miner selesai."
+
+      - name: Balance after spend
+        if: always()
+        run: npx --yes --package @flop-labs/cli@0.11.1 flop --network testnet --rpc-timeout 60000 --json balance "$EXPECTED_ADDRESS"
+
+      - name: Claim faucet refill
+        shell: bash
+        run: |
+          set -euo pipefail
+          npx --yes --package @flop-labs/cli@0.11.1 flop \
+            --network testnet --rpc-timeout 60000 \
+            --signer "$FLOP_SIGNER" --output agent \
+            faucet request
+
+      - name: Balance after claim
+        if: always()
+        run: npx --yes --package @flop-labs/cli@0.11.1 flop --network testnet --rpc-timeout 60000 --json balance "$EXPECTED_ADDRESS"
