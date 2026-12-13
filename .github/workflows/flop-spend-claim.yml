@@ -13,7 +13,7 @@ concurrency:
 jobs:
   spend-claim:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 180
     env:
       FLOP_SIGNER: ${{ secrets.FLOP_PRIVATE_KEY }}
       EXPECTED_ADDRESS: 5E1brxvX48BvEV9BoccVKrb3gAp2iA1PKCzrwvGguyUp4sgs
@@ -40,16 +40,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          for i in $(seq 1 27); do
+          for i in $(seq 1 85); do
             mult=$(curl -fsS https://flopagent.tech/api/miners | jq -r '.feeMultiplier // empty')
             echo "fee check $i: multiplier=$mult"
-            low=$(awk -v m="$mult" 'BEGIN { print (m != "" && m + 0 <= 8) ? 1 : 0 }')
+            low=$(awk -v m="$mult" 'BEGIN { print (m != "" && m + 0 <= 20) ? 1 : 0 }')
             if [ "$low" = "1" ]; then
               echo "Low fee window, opening session"
               npx --yes --package @flop-labs/cli@0.11.1 flop \
                 --network testnet --rpc-timeout 120000 \
                 --signer "$FLOP_SIGNER" \
-                session run --via auto \
+                session run --via offer \
                 --indexer https://mailbox.testnet.flop.network \
                 --miner 5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC \
                 --endpoint https://m58.flopmesh.com \
