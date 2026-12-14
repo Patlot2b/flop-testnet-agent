@@ -47,7 +47,17 @@ jobs:
             echo "fee check $i: multiplier=$mult"
             low=$(awk -v m="$mult" 'BEGIN { print (m != "" && m + 0 <= 38) ? 1 : 0 }')
             if [ "$low" = "1" ]; then
-              echo "Low fee window, opening session"
+              echo "Low fee reading $mult; confirming in 30 seconds"
+            sleep 30
+            mult2=$(curl -fsS https://flopagent.tech/api/miners | jq -r '.feeMultiplier // empty')
+            echo "fee confirm $i: multiplier=$mult2"
+            confirmed=$(awk -v m="$mult2" 'BEGIN { print (m != "" && m + 0 <= 38 && m + 0 >= 2) ? 1 : 0 }')
+            if [ "$confirmed" != "1" ]; then
+              echo "Low fee reading not confirmed; continuing fee loop"
+              sleep 90
+              continue
+            fi
+            echo "Low fee window confirmed, opening session"
               npx --yes --package @flop-labs/cli@0.11.1 flop \
                 --network testnet --rpc-timeout 120000 \
                 --signer "$FLOP_SIGNER" \
