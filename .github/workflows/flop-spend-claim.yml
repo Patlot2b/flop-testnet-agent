@@ -45,7 +45,7 @@ jobs:
           for i in $(seq 1 85); do
             mult=$(curl -fsS https://flopagent.tech/api/miners | jq -r '.feeMultiplier // empty')
             echo "fee check $i: multiplier=$mult"
-            low=$(awk -v m="$mult" 'BEGIN { print (m != "" && m + 0 <= 20) ? 1 : 0 }')
+            low=$(awk -v m="$mult" 'BEGIN { print (m != "" && m + 0 <= 38) ? 1 : 0 }')
             if [ "$low" = "1" ]; then
               echo "Low fee window, opening session"
               npx --yes --package @flop-labs/cli@0.11.1 flop \
