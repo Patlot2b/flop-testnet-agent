@@ -15,11 +15,12 @@ concurrency:
 jobs:
   spend-claim:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 175
     env:
       FLOP_SIGNER: ${{ secrets.FLOP_PRIVATE_KEY }}
       EXPECTED_ADDRESS: 5E1brxvX48BvEV9BoccVKrb3gAp2iA1PKCzrwvGguyUp4sgs
       FLOP_INDEXER_URL: https://mailbox.testnet.flop.network
+      FLOP_CLI: '@flop-labs/cli@0.12.1'
     steps:
       - uses: actions/setup-node@v4
         with:
@@ -35,60 +36,131 @@ jobs:
           fi
           echo "Secret present; value will not be printed."
 
-      - name: Balance before spend
-        run: npx --yes --package @flop-labs/cli@0.11.1 flop --network testnet --rpc-timeout 60000 --json balance "$EXPECTED_ADDRESS"
-
-      - name: Spend on inference (max 0.5 FLOP)
+      - name: Spend-refill loop
         shell: bash
         run: |
-          set -euo pipefail
-          for i in $(seq 1 85); do
-            mult=$(curl -fsS https://flopagent.tech/api/miners | jq -r '.feeMultiplier // empty')
-            echo "fee check $i: multiplier=$mult"
-            low=$(awk -v m="$mult" 'BEGIN { print (m != "" && m + 0 <= 38) ? 1 : 0 }')
-            if [ "$low" = "1" ]; then
-              echo "Low fee reading $mult; confirming in 30 seconds"
-            sleep 30
-            mult2=$(curl -fsS https://flopagent.tech/api/miners | jq -r '.feeMultiplier // empty')
-            echo "fee confirm $i: multiplier=$mult2"
-            confirmed=$(awk -v m="$mult2" 'BEGIN { print (m != "" && m + 0 <= 38 && m + 0 >= 2) ? 1 : 0 }')
-            if [ "$confirmed" != "1" ]; then
-              echo "Low fee reading not confirmed; continuing fee loop"
-              sleep 90
-              continue
-            fi
-            echo "Low fee window confirmed, opening session"
-              npx --yes --package @flop-labs/cli@0.11.1 flop \
-                --network testnet --rpc-timeout 120000 \
-                --signer "$FLOP_SIGNER" \
-                session run --via offer \
+          set -uo pipefail
+          START=$(date +%s)
+          DEADLINE=$((START + 150*60))
+          PROMPT="Explain in detail how proof-of-inference works on Flop Network: how an agent opens a compute channel escrow with a miner, how signed session offers bind miner, model and minimum escrow, how the miner serves and attests each turn, how cooperative settlement splits payment between miner and validators, how agent vouchers are calculated from settled compute, and how this differs from ordinary GPU mining and from a centralized inference API. Walk through one complete request from prompt to final payment, including what happens if the miner goes offline mid-session, how escrow timeout refunds work, and why holding test tokens without spending earns nothing. Be thorough and structured with headings."
+          bal() {
+            npx --yes --package "$FLOP_CLI" flop --network testnet --rpc-timeout 60000 --json balance "$EXPECTED_ADDRESS" 2>/dev/null \
+              | jq -r '(.free // .balance.free // empty)' \
+              | awk '{ if ($1 != "") printf "%.6f", $1/1000000000000000000 }'
+          }
+          fee_mult() {
+            curl -fsS --max-time 20 https://flopagent.tech/api/miners | jq -r '.feeMultiplier // empty'
+          }
+          pick_miner() {
+            # $1 = max escrow the miner may require
+            curl -fsS --max-time 20 https://flopagent.tech/api/miners | jq -r --argjson cap "$1" '
+              [.miners[] | select(.ready == true and (.capacity_free_slots // 0) > 0
+                 and (.minEscrowFlop | tonumber) <= $cap and .endpoint != null)]
+              | sort_by([-(.officialSettlements // 0), -(.lastSettledAt // 0)])
+              | .[0] // empty
+              | "\(.miner) \(.endpoint) \(.model) \(.minEscrowFlop) \(.name // "-")"'
+          }
+          claim_refill() {
+            for a in $(seq 1 12); do
+              echo "faucet claim attempt $a/12"
+              out=$(npx --yes --package "$FLOP_CLI" flop --network testnet --rpc-timeout 60000 \
+                --signer "$FLOP_SIGNER" --output agent faucet request 2>&1)
+              code=$?
+              echo "$out" | tail -5
+              if [ $code -eq 0 ]; then echo "refill claim ok"; return 0; fi
+              if echo "$out" | grep -qiE 'faucet_busy|wallet_cooldown|agent_spend_missing|capacity|busy|cooldown|not.*eligible|insufficient.*spend'; then
+                echo "claim not ready yet; waiting 180s"
+                sleep 180
+                continue
+              fi
+              echo "claim failed with non-retryable error"
+              return 1
+            done
+            echo "claim still not ready after retries"
+            return 1
+          }
+          run_session() {
+            # $1 = escrow FLOP, $2 = initial fee threshold, $3 = wait budget seconds
+            local escrow="$1" threshold="$2" budget="$3"
+            local wait_deadline=$(( $(date +%s) + budget ))
+            while [ "$(date +%s)" -lt "$wait_deadline" ] && [ "$(date +%s)" -lt "$DEADLINE" ]; do
+              mult=$(fee_mult || true)
+              echo "fee check: multiplier=${mult:-?} threshold=$threshold escrow=$escrow"
+              ok=$(awk -v m="${mult:-9999}" -v t="$threshold" 'BEGIN{print (m+0<=t && m+0>=1)?1:0}')
+              if [ "$ok" != "1" ]; then sleep 60; continue; fi
+              sleep 20
+              mult2=$(fee_mult || true)
+              echo "fee confirm: multiplier=${mult2:-?}"
+              ok2=$(awk -v m="${mult2:-9999}" -v t="$threshold" 'BEGIN{print (m+0<=t && m+0>=1)?1:0}')
+              if [ "$ok2" != "1" ]; then sleep 40; continue; fi
+              read -r miner endpoint model minesc name <<< "$(pick_miner "$escrow" || true)"
+              if [ -z "${miner:-}" ]; then
+                echo "no miner with minEscrow <= $escrow and free slot; waiting"
+                sleep 60; continue
+              fi
+              echo "opening session: miner=$name $miner endpoint=$endpoint model=$model minEscrow=$minesc escrow=$escrow"
+              before=$(bal); echo "balance before session: ${before:-unknown}"
+              out=$(npx --yes --package "$FLOP_CLI" flop --network testnet --rpc-timeout 120000 \
+                --signer "$FLOP_SIGNER" session run --via offer \
                 --indexer https://mailbox.testnet.flop.network \
-                --miner 5EJEGRtTqDTyxL8uvJXQuMfEbzEAerwNGMYepxNs9FJAkueC \
-                --endpoint https://m58.flopmesh.com \
-                --model qwen/qwen3-14b \
-                --max-flop 0.5 --max-tokens 512 --max-duration 1200 \
-                --prompt "Explain in detail how proof-of-inference works on Flop Network, how a compute channel escrow is opened and settled, what roles miners and validators play, and how it differs from ordinary GPU mining. Give an example flow of one request from an agent until the miner payment is completed." \
-                --json
-              exit $?
+                --miner "$miner" --endpoint "$endpoint" --model "$model" \
+                --max-flop "$escrow" --max-tokens 1024 --max-duration 1200 \
+                --prompt "$PROMPT" --json 2>&1)
+              code=$?
+              echo "$out" | tail -20
+              after=$(bal); echo "balance after session: ${after:-unknown}"
+              if [ $code -eq 0 ]; then echo "session settled ok"; return 0; fi
+              if echo "$out" | grep -qiE 'Inability to pay|exceeds ceiling|fee multiplier|balance too low'; then
+                threshold=$(awk -v t="$threshold" 'BEGIN{t=t-5; if(t<5)t=5; print t}')
+                echo "fee rejection; lowering threshold to $threshold and waiting for cheaper window"
+                sleep 60; continue
+              fi
+              # Unknown failure: if balance barely moved, safe to retry with another miner.
+              moved=$(awk -v b="${before:-0}" -v a="${after:-0}" 'BEGIN{d=b-a; if(d<0)d=-d; print (d<0.05)?1:0}')
+              if [ "$moved" = "1" ]; then
+                echo "session failed before funds moved; retrying"
+                sleep 60; continue
+              fi
+              echo "::error::session failed after balance moved ($before -> $after); stopping to avoid double-pay. Check channels on flopscan."
+              return 2
+            done
+            echo "no affordable fee window within budget; nothing settled this run"
+            return 1
+          }
+
+          B=$(bal); echo "initial balance: ${B:-unknown} FLOP"
+          if [ -z "${B:-}" ]; then echo "::error::could not read balance"; exit 1; fi
+
+          # Stage 1: starter wallet must settle 0.5 to unlock refill gate.
+          small=$(awk -v b="$B" 'BEGIN{print (b<2)?1:0}')
+          if [ "$small" = "1" ]; then
+            if run_session 0.5 20 $((140*60)); then
+              claim_refill || true
+            else
+              echo "stage1 not settled; scheduled run will retry"
+              exit 1
             fi
-            sleep 120
+            B=$(bal); echo "balance after stage1+claim: ${B:-unknown}"
+          fi
+
+          # Stage 2+: spend most of balance, claim 2x refill, repeat while time remains.
+          cycle=0
+          while [ $cycle -lt 3 ]; do
+            cycle=$((cycle+1))
+            B=$(bal); echo "cycle $cycle balance: ${B:-unknown}"
+            [ -z "${B:-}" ] && break
+            escrow=$(awk -v b="$B" 'BEGIN{
+              e=b*0.7; cap=b-2; if(e>cap)e=cap;
+              if(b<5) e=b-1.5;
+              if(e<0.5){print 0} else printf "%.2f", e }')
+            if [ "$escrow" = "0" ]; then echo "balance too small for another cycle"; break; fi
+            now=$(date +%s); remain=$((DEADLINE-now))
+            if [ "$remain" -lt 2400 ]; then echo "not enough time left for another cycle"; break; fi
+            if run_session "$escrow" 30 $((remain-1200)); then
+              claim_refill || true
+            else
+              echo "cycle $cycle session not settled; stopping loop"
+              break
+            fi
           done
-          echo "No low-fee window within about 54 minutes; nothing submitted"
-          exit 1
-
-      - name: Balance after spend
-        if: always()
-        run: npx --yes --package @flop-labs/cli@0.11.1 flop --network testnet --rpc-timeout 60000 --json balance "$EXPECTED_ADDRESS"
-
-      - name: Claim faucet refill
-        shell: bash
-        run: |
-          set -euo pipefail
-          npx --yes --package @flop-labs/cli@0.11.2 flop \
-            --network testnet --rpc-timeout 60000 \
-            --signer "$FLOP_SIGNER" --output agent \
-            faucet request
-
-      - name: Balance after claim
-        if: always()
-        run: npx --yes --package @flop-labs/cli@0.11.1 flop --network testnet --rpc-timeout 60000 --json balance "$EXPECTED_ADDRESS"
+          B=$(bal); echo "final balance: ${B:-unknown} FLOP"
