@@ -17,6 +17,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 175
     env:
+      FLOP_SIGNER: ${{ secrets.FLOP_PRIVATE_KEY }}
       FLOP_KEYSTORE_JSON: ${{ secrets.FLOP_KEYSTORE_JSON }}
       FLOP_KEY_PASSWORD: ${{ secrets.FLOP_KEY_PASSWORD }}
       EXPECTED_ADDRESS: 5Evevsyk87RA4saN9J1rwE3ikJu2a48cszCNabP9oxLtEY8k
@@ -31,14 +32,19 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          if [[ -n "${FLOP_SIGNER}" ]]; then
+            echo "auth mode: signer URI (phrase/private key secret)"
+            exit 0
+          fi
           if [[ -z "${FLOP_KEYSTORE_JSON}" ]]; then
-            echo "::error::Add the FLOP_KEYSTORE_JSON repository Actions secret."
+            echo "::error::Add FLOP_PRIVATE_KEY (phrase) or FLOP_KEYSTORE_JSON repository Actions secret."
             exit 1
           fi
           KEYSTORE_PATH="$RUNNER_TEMP/flop-keystore.json"
           printf '%s' "$FLOP_KEYSTORE_JSON" > "$KEYSTORE_PATH"
           chmod 600 "$KEYSTORE_PATH"
           echo "KEYSTORE_PATH=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+          echo "auth mode: keystore JSON"
           inspect_out=$(npx --yes --package "$FLOP_CLI" flop keys inspect --json "$KEYSTORE_PATH" 2>/dev/null || true)
           echo "keystore inspect: $inspect_out"
           addr=$(printf '%s' "$inspect_out" | grep -oE '5[A-Za-z0-9]{47}' | head -1 || true)
@@ -53,6 +59,11 @@ jobs:
         shell: bash
         run: |
           set -uo pipefail
+          if [[ -n "${FLOP_SIGNER:-}" ]]; then
+            AUTH=(--signer "$FLOP_SIGNER")
+          else
+            AUTH=(--keystore "$KEYSTORE_PATH" --password-env FLOP_KEY_PASSWORD)
+          fi
           START=$(date +%s)
           DEADLINE=$((START + 150*60))
           PROMPT="Explain in detail how proof-of-inference works on Flop Network: how an agent opens a compute channel escrow with a miner, how signed session offers bind miner, model and minimum escrow, how the miner serves and attests each turn, how cooperative settlement splits payment between miner and validators, how agent vouchers are calculated from settled compute, and how this differs from ordinary GPU mining and from a centralized inference API. Walk through one complete request from prompt to final payment, including what happens if the miner goes offline mid-session, how escrow timeout refunds work, and why holding test tokens without spending earns nothing. Be thorough and structured with headings."
@@ -77,7 +88,7 @@ jobs:
             for a in $(seq 1 12); do
               echo "faucet claim attempt $a/12"
               out=$(npx --yes --package "$FLOP_CLI" flop --network testnet --rpc-timeout 60000 \
-                --keystore "$KEYSTORE_PATH" --password-env FLOP_KEY_PASSWORD --output agent faucet request 2>&1)
+                "${AUTH[@]}" --output agent faucet request 2>&1)
               code=$?
               echo "$out" | tail -5
               if [ $code -eq 0 ]; then echo "refill claim ok"; return 0; fi
@@ -115,7 +126,7 @@ jobs:
               echo "opening session: miner=$name $miner endpoint=$endpoint model=$model minEscrow=$minesc escrow=$escrow"
               before=$(bal); echo "balance before session: ${before:-unknown}"
               out=$(npx --yes --package "$FLOP_CLI" flop --network testnet --rpc-timeout 120000 \
-                --keystore "$KEYSTORE_PATH" --password-env FLOP_KEY_PASSWORD session run --via offer \
+                "${AUTH[@]}" session run --via offer \
                 --indexer https://mailbox.testnet.flop.network \
                 --miner "$miner" --endpoint "$endpoint" --model "$model" \
                 --max-flop "$escrow" --max-tokens 1024 --max-duration 1200 \
