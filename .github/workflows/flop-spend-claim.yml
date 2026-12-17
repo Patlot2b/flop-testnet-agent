@@ -81,7 +81,8 @@ jobs:
           }
           run_session() {
             # $1 = escrow FLOP, $2 = initial fee threshold, $3 = wait budget seconds
-            local escrow="$1" threshold="$2" budget="$3"
+            # $4 = max fee rejections before giving up (default: unlimited)
+            local escrow="$1" threshold="$2" budget="$3" max_reject="${4:-999}" rejects=0
             local wait_deadline=$(( $(date +%s) + budget ))
             while [ "$(date +%s)" -lt "$wait_deadline" ] && [ "$(date +%s)" -lt "$DEADLINE" ]; do
               mult=$(fee_mult || true)
@@ -111,8 +112,13 @@ jobs:
               after=$(bal); echo "balance after session: ${after:-unknown}"
               if [ $code -eq 0 ]; then echo "session settled ok"; return 0; fi
               if echo "$out" | grep -qiE 'Inability to pay|exceeds ceiling|fee multiplier|balance too low'; then
+                rejects=$((rejects+1))
+                if [ "$rejects" -ge "$max_reject" ]; then
+                  echo "fee rejection $rejects/$max_reject at escrow=$escrow; giving up on this escrow size"
+                  return 3
+                fi
                 threshold=$(awk -v t="$threshold" 'BEGIN{t=t-5; if(t<5)t=5; print t}')
-                echo "fee rejection; lowering threshold to $threshold and waiting for cheaper window"
+                echo "fee rejection $rejects/$max_reject; lowering threshold to $threshold and waiting for cheaper window"
                 sleep 60; continue
               fi
               # Unknown failure: if balance barely moved, safe to retry with another miner.
@@ -131,16 +137,41 @@ jobs:
           B=$(bal); echo "initial balance: ${B:-unknown} FLOP"
           if [ -z "${B:-}" ]; then echo "::error::could not read balance"; exit 1; fi
 
-          # Stage 1: starter wallet must settle 0.5 to unlock refill gate.
+          # Stage 1: starter wallet (1 FLOP) cannot open a 0.5 escrow channel:
+          # chain rejects with "Inability to pay some fees" even at ~1.6x fee
+          # multiplier (2026-12-17), so the open cost exceeds the 0.5 left over.
+          # Ladder down to the smallest miner escrows available (floor 0.40).
+          # Settled spend accumulates toward the >=0.425 miner-paid refill gate,
+          # so after a small first session, run a second one and claim again.
           small=$(awk -v b="$B" 'BEGIN{print (b<2)?1:0}')
           if [ "$small" = "1" ]; then
-            if run_session 0.5 20 $((140*60)); then
-              claim_refill || true
-            else
-              echo "stage1 not settled; scheduled run will retry"
+            settled=0
+            for esc in 0.45 0.42 0.40; do
+              echo "stage1 trying escrow=$esc"
+              if run_session "$esc" 20 $((45*60)) 3; then settled=1; break; fi
+              B=$(bal); echo "balance after escrow=$esc attempt: ${B:-unknown}"
+            done
+            if [ "$settled" != "1" ]; then
+              echo "stage1 not settled at any escrow size; scheduled run will retry"
               exit 1
             fi
+            claim_refill || true
             B=$(bal); echo "balance after stage1+claim: ${B:-unknown}"
+            # If refill did not land yet (settled spend below gate), top up
+            # cumulative settled spend with a second small session.
+            still_small=$(awk -v b="${B:-0}" 'BEGIN{print (b<2)?1:0}')
+            if [ "$still_small" = "1" ]; then
+              esc2=$(awk -v b="$B" 'BEGIN{e=b-0.55; if(e>0.45)e=0.45; if(e<0.40){print 0} else printf "%.2f", e}')
+              if [ "$esc2" != "0" ]; then
+                echo "stage1b second session escrow=$esc2 to reach refill gate"
+                if run_session "$esc2" 20 $((45*60)) 3; then
+                  claim_refill || true
+                fi
+                B=$(bal); echo "balance after stage1b+claim: ${B:-unknown}"
+              else
+                echo "balance too small for second session; waiting for refill/top-up"
+              fi
+            fi
           fi
 
           # Stage 2+: spend most of balance, claim 2x refill, repeat while time remains.
