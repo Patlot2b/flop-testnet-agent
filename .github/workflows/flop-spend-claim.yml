@@ -34,6 +34,20 @@ jobs:
           set -euo pipefail
           if [[ -n "${FLOP_SIGNER}" ]]; then
             echo "auth mode: signer URI (phrase/private key secret)"
+            derive_dir="$RUNNER_TEMP/derive"
+            mkdir -p "$derive_dir"
+            (cd "$derive_dir" && npm init -y >/dev/null 2>&1 && npm i --silent @polkadot/keyring @polkadot/util-crypto >/dev/null 2>&1)
+            addr=$(cd "$derive_dir" && node -e "
+              const {Keyring}=require('@polkadot/keyring');
+              const {cryptoWaitReady}=require('@polkadot/util-crypto');
+              (async()=>{await cryptoWaitReady(); const kr=new Keyring({type:'sr25519',ss58Format:42}); console.log(kr.addFromUri(process.env.FLOP_SIGNER).address);})();
+            " 2>/dev/null || true)
+            if [[ -n "$addr" ]]; then
+              echo "signer address derived from phrase: $addr"
+              echo "EXPECTED_ADDRESS=$addr" >> "$GITHUB_ENV"
+            else
+              echo "could not derive signer address from phrase; keeping EXPECTED_ADDRESS=$EXPECTED_ADDRESS"
+            fi
             exit 0
           fi
           if [[ -z "${FLOP_KEYSTORE_JSON}" ]]; then
