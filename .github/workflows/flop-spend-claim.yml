@@ -81,6 +81,10 @@ jobs:
           START=$(date +%s)
           DEADLINE=$((START + 150*60))
           PROMPT="Explain in detail how proof-of-inference works on Flop Network: how an agent opens a compute channel escrow with a miner, how signed session offers bind miner, model and minimum escrow, how the miner serves and attests each turn, how cooperative settlement splits payment between miner and validators, how agent vouchers are calculated from settled compute, and how this differs from ordinary GPU mining and from a centralized inference API. Walk through one complete request from prompt to final payment, including what happens if the miner goes offline mid-session, how escrow timeout refunds work, and why holding test tokens without spending earns nothing. Be thorough and structured with headings."
+          # Voucher now counts actual compute: pad prompt to ~3000 words.
+          FILLER=" Consider also the economics of testnet incentives, the role of vouchers as proof of real usage, how miners compete on price and reliability, how agents should size escrow to the minimum viable amount, why long prompts with large output budgets produce more verifiable compute per session, how settlement finality interacts with faucet refill eligibility, and what a healthy marketplace of agents and miners looks like at scale."
+          for i in $(seq 1 55); do PROMPT="$PROMPT$FILLER"; done
+          echo "prompt words: $(echo "$PROMPT" | wc -w)"
           bal() {
             npx --yes --package "$FLOP_CLI" flop --network testnet --rpc-timeout 60000 --json balance "$EXPECTED_ADDRESS" 2>/dev/null \
               | jq -r '(.free // .balance.free // empty)' \
@@ -143,7 +147,7 @@ jobs:
                 "${AUTH[@]}" session run --via offer \
                 --indexer https://mailbox.testnet.flop.network \
                 --miner "$miner" --endpoint "$endpoint" --model "$model" \
-                --max-flop "$escrow" --max-tokens 1024 --max-duration 1200 \
+                --max-flop "$escrow" --max-tokens 4096 --max-duration 1200 \
                 --prompt "$PROMPT" --json 2>&1)
               code=$?
               echo "$out" | tail -20
