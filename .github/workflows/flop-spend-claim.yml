@@ -221,7 +221,7 @@ jobs:
 
           # Stage 2+: spend most of balance, claim 2x refill, repeat while time remains.
           cycle=0
-          while [ $cycle -lt 3 ]; do
+          while [ $cycle -lt 5 ]; do
             cycle=$((cycle+1))
             B=$(bal); echo "cycle $cycle balance: ${B:-unknown}"
             [ -z "${B:-}" ] && break
