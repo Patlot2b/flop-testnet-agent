@@ -222,9 +222,9 @@ jobs:
             B=$(bal); echo "cycle $cycle balance: ${B:-unknown}"
             [ -z "${B:-}" ] && break
             escrow=$(awk -v b="$B" 'BEGIN{
-              e=b*0.7; cap=b-2; if(e>cap)e=cap;
-              if(b<5) e=b-1.5;
-              if(e<0.5){print 0} else printf "%.2f", e }')
+              if(b<10){ e=0.5 }
+              else { e=b*0.7; cap=b-2; if(e>cap)e=cap }
+              if(e<0.5 || b-e<0.55){print 0} else printf "%.2f", e }')
             if [ "$escrow" = "0" ]; then echo "balance too small for another cycle"; break; fi
             now=$(date +%s); remain=$((DEADLINE-now))
             if [ "$remain" -lt 2400 ]; then echo "not enough time left for another cycle"; break; fi
