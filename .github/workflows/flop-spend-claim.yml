@@ -87,8 +87,8 @@ jobs:
           echo "prompt words: $(echo "$PROMPT" | wc -w)"
           bal() {
             npx --yes --package "$FLOP_CLI" flop --network testnet --rpc-timeout 60000 --json balance "$EXPECTED_ADDRESS" 2>/dev/null \
-              | jq -r '(.free // .balance.free // empty)' \
-              | awk '{ if ($1 != "") printf "%.6f", $1/1000000000000000000 }'
+              | jq -r '(.free // .balance.free // empty)' 2>/dev/null \
+              | awk '{ if ($1 != "") printf "%.6f", $1/1000000000000000000 }' || true
           }
           fee_mult() {
             curl -fsS --max-time 20 https://flopagent.tech/api/miners | jq -r '.feeMultiplier // empty'
@@ -187,7 +187,7 @@ jobs:
             return 1
           }
 
-          B=$(bal); echo "initial balance: ${B:-unknown} FLOP"
+          B=""; for i in 1 2 3 4 5; do B=$(bal); [ -n "${B:-}" ] && break; echo "balance read retry $i"; sleep 15; done; echo "initial balance: ${B:-unknown} FLOP"
           if [ -z "${B:-}" ]; then echo "::error::could not read balance"; exit 1; fi
 
           # Stage 1: starter wallet (1 FLOP) cannot open a 0.5 escrow channel:
