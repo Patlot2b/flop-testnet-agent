@@ -54,11 +54,11 @@ jobs:
           log({ freeFlop: Number(free) / 1e18 });
           if (free < flop(1.2)) { log({ err: 'balance too low' }); await api.disconnect(); process.exit(1); }
 
-          const { LongSession } = await import('@flop-labs/sdk/dist/compute-channel/long-session.js');
-          const { FileSpendJournal } = await import('@flop-labs/sdk/dist/compute-channel/spend-journal.js');
-          const { FlopChainSubmitter } = await import('@flop-labs/sdk/dist/compute-channel/flop-submitter.js');
-          const { createDirectSessionRuntime } = await import('@flop-labs/sdk/dist/compute-channel/direct-session-chain.js');
-          const { CHAT_TURN_VERSION } = await import('@flop-labs/sdk/dist/compute-channel/protocol.js');
+          const { LongSession } = await import('./node_modules/@flop-labs/sdk/dist/compute-channel/long-session.js');
+          const { FileSpendJournal } = await import('./node_modules/@flop-labs/sdk/dist/compute-channel/spend-journal.js');
+          const { FlopChainSubmitter } = await import('./node_modules/@flop-labs/sdk/dist/compute-channel/flop-submitter.js');
+          const { createDirectSessionRuntime } = await import('./node_modules/@flop-labs/sdk/dist/compute-channel/direct-session-chain.js');
+          const { CHAT_TURN_VERSION } = await import('./node_modules/@flop-labs/sdk/dist/compute-channel/protocol.js');
 
           const escrow = flop(0.51);
           const maxFeeMultiplierRaw = 150n * 10n ** 18n;
