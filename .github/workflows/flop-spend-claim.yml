@@ -101,11 +101,11 @@ jobs:
               [.miners[] | select(.ready == true and (.capacity_free_slots // 0) > 0
                  and (.minEscrowFlop | tonumber) <= $cap and .endpoint != null)]
               | sort_by([-(.officialSettlements // 0), -(.lastSettledAt // 0)])
-              | .[:15][]
+              | .[:30][]
               | "\(.miner) \(.endpoint) \(.model) \(.minEscrowFlop) \(.name // "-")"')
             while read -r m ep mo me nm; do
               [ -z "${m:-}" ] && continue
-              proof=$(curl -fsS --max-time 10 -X POST "$ep/session/info-proof" -H 'content-type: application/json' -d '{"challenge":"probe"}' 2>/dev/null || true)
+              chal=$(openssl rand -hex 32); proof=$(curl -fsS --max-time 15 -X POST "$ep/session/info-proof" -H 'content-type: application/json' -d "{\"challenge\":\"$chal\"}" 2>/dev/null || true)
               echo "$proof" | grep -qi '918abd58' || { echo "probe proof fail $nm" >&2; continue; }
               code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$ep/session/offer" -H 'content-type: application/json' -d '{}' || echo 000)
               [ "$code" = "200" ] || { echo "probe slot fail $nm code=$code" >&2; continue; }
