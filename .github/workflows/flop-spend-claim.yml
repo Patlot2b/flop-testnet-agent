@@ -92,7 +92,7 @@ jobs:
               });
               const identity = await rt.resolveIdentity();
               identity.backendModelName ??= identity.registryModel;
-              fs.mkdirSync('state/journal', { recursive: true });
+              fs.mkdirSync('state/journal', { recursive: true, mode: 0o700 }); fs.chmodSync('state',0o700); fs.chmodSync('state/journal',0o700);
               const journal = new FileSpendJournal('state/journal', api.genesisHash.toHex(), pair.address);
               let prior = 0n;
               try { if (fs.existsSync(journal.path)) prior = BigInt(JSON.parse(fs.readFileSync(journal.path, 'utf8')).debited ?? '0'); } catch {}
