@@ -15,7 +15,7 @@ concurrency:
 jobs:
   spend-claim:
     runs-on: ubuntu-latest
-    timeout-minutes: 175
+    timeout-minutes: 65
     env:
       FLOP_SIGNER: ${{ secrets.FLOP_PRIVATE_KEY }}
       FLOP_KEYSTORE_JSON: ${{ secrets.FLOP_KEYSTORE_JSON }}
@@ -79,11 +79,11 @@ jobs:
             AUTH=(--keystore "$KEYSTORE_PATH" --password-env FLOP_KEY_PASSWORD)
           fi
           START=$(date +%s)
-          DEADLINE=$((START + 150*60))
-          PROMPT="/no_think Reply with just OK. Context: Explain in detail how proof-of-inference works on Flop Network: how an agent opens a compute channel escrow with a miner, how signed session offers bind miner, model and minimum escrow, how the miner serves and attests each turn, how cooperative settlement splits payment between miner and validators, how agent vouchers are calculated from settled compute, and how this differs from ordinary GPU mining and from a centralized inference API. Walk through one complete request from prompt to final payment, including what happens if the miner goes offline mid-session, how escrow timeout refunds work, and why holding test tokens without spending earns nothing. Be thorough and structured with headings."
-          # Voucher now counts actual compute: pad prompt to ~3000 words.
-          FILLER=" Consider also the economics of testnet incentives, the role of vouchers as proof of real usage, how miners compete on price and reliability, how agents should size escrow to the minimum viable amount, why long prompts with large output budgets produce more verifiable compute per session, how settlement finality interacts with faucet refill eligibility, and what a healthy marketplace of agents and miners looks like at scale."
-          for i in $(seq 1 55); do PROMPT="$PROMPT$FILLER"; done
+          DEADLINE=$((START + 55*60))
+          : > /tmp/bad-miners.txt
+          PROMPT="/no_think Reply with just OK."
+          # Refill mode: 1 short turn settles full escrow (sipalingnode refill-loop);
+          # long-context prompt is voucher mode only and slows prefill here.
           echo "prompt words: $(echo "$PROMPT" | wc -w)"
           bal() {
             npx --yes --package "$FLOP_CLI" flop --network testnet --rpc-timeout 60000 --json balance "$EXPECTED_ADDRESS" 2>/dev/null \
@@ -99,31 +99,32 @@ jobs:
             local cands
             cands=$(curl -fsS --max-time 20 https://flopagent.tech/api/miners | jq -r --argjson cap "$1" '
               [.miners[] | select(.ready == true and (.capacity_free_slots // 0) > 0
-                 and (.minEscrowFlop | tonumber) <= $cap and .endpoint != null)]
-              | sort_by([-(.officialSettlements // 0), -(.lastSettledAt // 0)])
-              | .[:30][]
+                 and (.minEscrowFlop | tonumber) <= $cap and .endpoint != null and .offerLive == true)]
+              | sort_by([(.latencyMs // 99999), (.in_progress // 99), -(.capacity_free_slots // 0)])
+              | .[:8][]
               | "\(.miner) \(.endpoint) \(.model) \(.minEscrowFlop) \(.name // "-")"')
             while read -r m ep mo me nm; do
               [ -z "${m:-}" ] && continue
-              chal=$(openssl rand -hex 32); proof=$(curl -fsS --max-time 15 -X POST "$ep/session/info-proof" -H 'content-type: application/json' -d "{\"challenge\":\"$chal\"}" 2>/dev/null || true)
+              grep -qx "$m" /tmp/bad-miners.txt 2>/dev/null && continue
+              chal=$(openssl rand -hex 32); proof=$(curl -fsS --max-time 8 -X POST "$ep/session/info-proof" -H 'content-type: application/json' -d "{\"challenge\":\"$chal\"}" 2>/dev/null || true)
               echo "$proof" | grep -qi '918abd58' || { echo "probe proof fail $nm" >&2; continue; }
-              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 10 -X POST "$ep/session/offer" -H 'content-type: application/json' -d '{}' || echo 000)
+              code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -X POST "$ep/session/offer" -H 'content-type: application/json' -d '{}' || echo 000)
               [ "$code" = "200" ] || { echo "probe slot fail $nm code=$code" >&2; continue; }
               echo "$m $ep $mo $me $nm"; return 0
             done <<< "$cands"
             return 1
           }
           claim_refill() {
-            for a in $(seq 1 12); do
-              echo "faucet claim attempt $a/12"
+            for a in $(seq 1 6); do
+              echo "faucet claim attempt $a/6"
               out=$(npx --yes --package "$FLOP_CLI" flop --network testnet --rpc-timeout 60000 \
                 "${AUTH[@]}" --output agent faucet request 2>&1)
               code=$?
               echo "$out" | tail -5
               if [ $code -eq 0 ]; then echo "refill claim ok"; return 0; fi
-              if echo "$out" | grep -qiE 'faucet_busy|wallet_cooldown|agent_spend_missing|capacity|busy|cooldown|not.*eligible|insufficient.*spend'; then
-                echo "claim not ready yet; waiting 180s"
-                sleep 180
+              if echo "$out" | grep -qiE 'faucet_busy|wallet_cooldown|capacity|busy|cooldown'; then
+                echo "claim not ready yet; waiting 60s"
+                sleep 60
                 continue
               fi
               echo "claim failed with non-retryable error"
@@ -135,24 +136,19 @@ jobs:
           run_session() {
             # $1 = escrow FLOP, $2 = initial fee threshold, $3 = wait budget seconds
             # $4 = max fee rejections before giving up (default: unlimited)
-            local escrow="$1" threshold="$2" budget="$3" max_reject="${4:-999}" rejects=0
+            local escrow="$1" threshold="$2" budget="$3" max_reject="${4:-999}" rejects=0 attempts=0
             local wait_deadline=$(( $(date +%s) + budget ))
             while [ "$(date +%s)" -lt "$wait_deadline" ] && [ "$(date +%s)" -lt "$DEADLINE" ]; do
               mult=$(fee_mult || true)
               echo "fee check: multiplier=${mult:-?} threshold=$threshold escrow=$escrow"
               ok=$(awk -v m="${mult:-9999}" -v t="$threshold" 'BEGIN{print (m+0<=t && m+0>=1)?1:0}')
               if [ "$ok" != "1" ]; then sleep 60; continue; fi
-              sleep 20
-              mult2=$(fee_mult || true)
-              echo "fee confirm: multiplier=${mult2:-?}"
-              ok2=$(awk -v m="${mult2:-9999}" -v t="$threshold" 'BEGIN{print (m+0<=t && m+0>=1)?1:0}')
-              if [ "$ok2" != "1" ]; then sleep 40; continue; fi
               read -r miner endpoint model minesc name <<< "$(pick_miner "$escrow" || true)"
               if [ -z "${miner:-}" ]; then
                 echo "no miner with minEscrow <= $escrow and free slot; waiting"
                 sleep 60; continue
               fi
-              echo "opening session: miner=$name $miner endpoint=$endpoint model=$model minEscrow=$minesc escrow=$escrow"
+              attempts=$((attempts+1)); echo "attempt $attempts/5 opening session: miner=$name $miner endpoint=$endpoint model=$model minEscrow=$minesc escrow=$escrow"
               before=$(bal); echo "balance before session: ${before:-unknown}"
               out=$(npx --yes --package "$FLOP_CLI" flop --network testnet --rpc-timeout 120000 \
                 "${AUTH[@]}" session run --via force \
@@ -177,8 +173,10 @@ jobs:
               # Unknown failure: if balance barely moved, safe to retry with another miner.
               moved=$(awk -v b="${before:-0}" -v a="${after:-0}" 'BEGIN{d=b-a; if(d<0)d=-d; print (d<0.05)?1:0}')
               if [ "$moved" = "1" ]; then
-                echo "session failed before funds moved; retrying"
-                sleep 60; continue
+                echo "$miner" >> /tmp/bad-miners.txt
+                echo "session failed before funds moved; excluding miner $name, retrying distinct miner"
+                if [ "$attempts" -ge 5 ]; then echo "5 distinct miners failed; stopping this run fast"; return 1; fi
+                sleep 10; continue
               fi
               echo "::error::session failed after balance moved ($before -> $after); stopping to avoid double-pay. Check channels on flopscan."
               return 2
@@ -244,8 +242,8 @@ jobs:
               if(e<0.51 || b-e<0.55){print 0} else printf "%.2f", e }')
             if [ "$escrow" = "0" ]; then echo "balance too small for another cycle"; break; fi
             now=$(date +%s); remain=$((DEADLINE-now))
-            if [ "$remain" -lt 2400 ]; then echo "not enough time left for another cycle"; break; fi
-            if run_session "$escrow" 100 $((remain-1200)); then
+            if [ "$remain" -lt 900 ]; then echo "not enough time left for another cycle"; break; fi
+            if run_session "$escrow" 100 $((remain-300)); then
               claim_refill || true
             else
               echo "cycle $cycle session not settled; stopping loop"
