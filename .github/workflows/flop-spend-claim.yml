@@ -234,7 +234,9 @@ jobs:
           cycle=0
           while [ $cycle -lt 5 ]; do
             cycle=$((cycle+1))
-            B=$(bal); echo "cycle $cycle balance: ${B:-unknown}"
+            NB=""; for i in 1 2 3 4 5; do NB=$(bal); [ -n "${NB:-}" ] && break; sleep 10; done
+            [ -n "${NB:-}" ] && B="$NB"
+            echo "cycle $cycle balance: ${B:-unknown}"
             [ -z "${B:-}" ] && break
             escrow=$(awk -v b="$B" 'BEGIN{
               if(b<10){ e=0.51 }
