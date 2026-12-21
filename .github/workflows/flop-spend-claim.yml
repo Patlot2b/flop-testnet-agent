@@ -74,11 +74,13 @@ jobs:
           log({ offers: Array.isArray(rows) ? rows.length : 0, sampleKeys: rows[0] ? Object.keys(rows[0]) : [] });
           const cands = (Array.isArray(rows) ? rows : []).filter((x) => {
             const o = x.offer ?? x;
-            return o && o.minEscrow !== undefined && BigInt(o.minEscrow) <= escrow && (x.endpoint ?? o.endpoint);
-          }).slice(0, 8);
+            return o && o.minEscrow !== undefined && BigInt(o.minEscrow) <= escrow && (x.endpoint ?? o.endpoint)
+              && (x.capacity_free_slots ?? 1) > 0 && x.routable !== false;
+          }).sort((a, b) => (b.capacity_free_slots ?? 0) - (a.capacity_free_slots ?? 0)).slice(0, 8);
           log({ candidates: cands.length });
 
           let settled = false;
+          let journalSingleton;
           for (const row of cands) {
             const o = row.offer ?? row;
             const miner = row.miner ?? o.miner;
@@ -92,11 +94,13 @@ jobs:
               });
               const identity = await rt.resolveIdentity();
               identity.backendModelName ??= identity.registryModel;
-              const jdir='state/journal-'+miner.slice(-6); fs.mkdirSync(jdir, { recursive: true, mode: 0o700 }); fs.chmodSync('state',0o700); fs.chmodSync(jdir,0o700);
-              const journal = new FileSpendJournal(jdir, api.genesisHash.toHex(), pair.address);
+              fs.mkdirSync('state/journal', { recursive: true, mode: 0o700 }); fs.chmodSync('state',0o700); fs.chmodSync('state/journal',0o700);
+              const journal = journalSingleton ??= new FileSpendJournal('state/journal', api.genesisHash.toHex(), pair.address);
               let prior = 0n;
               try { if (fs.existsSync(journal.path)) prior = BigInt(JSON.parse(fs.readFileSync(journal.path, 'utf8')).debited ?? '0'); } catch {}
-              const session = await LongSession.open({
+              let session;
+              try {
+              session = await LongSession.open({
                 api, submitter: new FlopChainSubmitter(api, pair, true), journal,
                 miner, endpoint, modelIdentity: identity,
                 enclaveKey: hexToU8a(o.enclaveKey),
@@ -121,11 +125,18 @@ jobs:
                 }
               }
               log({ turns: done });
-              const rep = await session.close();
+              const rep = await session.close(); session = undefined;
               log({ close: { debited: Number(rep.debited) / 1e18, unresolved: rep.unresolved.length } });
               if (done > 0) { settled = true; break; }
+              } catch (e) {
+                log({ minerErr: String(e?.message ?? e).slice(0, 220) });
+              } finally {
+                if (session) { try { await session.close(); } catch {} }
+                try { await journalSingleton?.release(); } catch {}
+              }
             } catch (e) {
               log({ minerErr: String(e?.message ?? e).slice(0, 220) });
+              try { await journalSingleton?.release(); } catch {}
             }
           }
           const acc2 = await api.query.system.account(pair.address);
