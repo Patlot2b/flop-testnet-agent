@@ -77,7 +77,15 @@ jobs:
             return o && o.minEscrow !== undefined && BigInt(o.minEscrow) <= escrow && (x.endpoint ?? o.endpoint)
               && (x.capacity_free_slots ?? 1) > 0 && x.routable !== false;
           }).sort((a, b) => (b.capacity_free_slots ?? 0) - (a.capacity_free_slots ?? 0)).slice(0, 8);
-          log({ candidates: cands.length });
+          // Rank by proven settlement history (flopagent) then free slots
+          try {
+            const fr = await fetch('https://flopagent.tech/api/miners');
+            const fj = await fr.json();
+            const hist = new Map((fj.miners ?? []).map((m) => [m.miner, m]));
+            for (const c of cands) { const h = hist.get(c.offer?.miner ?? c.miner); c._settle = h?.officialSettlements ?? 0; c._last = h?.lastSettledAt ?? 0; c._name = h?.name; }
+            cands.sort((a, b) => (b._settle - a._settle) || (b._last - a._last) || ((b.capacity_free_slots ?? 0) - (a.capacity_free_slots ?? 0)));
+          } catch {}
+          log({ candidates: cands.length, top: cands.slice(0, 5).map((c) => ({ name: c._name, endpoint: c.endpoint, settle: c._settle, free: c.capacity_free_slots })) });
 
           let settled = false;
           let journalSingleton;
@@ -87,7 +95,16 @@ jobs:
             const endpoint = row.endpoint ?? o.endpoint;
             const model = row.model_slug ?? row.model ?? o.model;
             try {
-              log({ trying: miner, endpoint, model });
+              log({ trying: miner, endpoint, model, name: row._name, settle: row._settle });
+              // Two-gate probe: info-proof must answer with our genesis before we spend fee on-chain
+              const { randomBytes } = await import('node:crypto');
+              const pr = await fetch(`${endpoint}/session/info-proof`, {
+                method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ challenge: randomBytes(32).toString('hex') }),
+                signal: AbortSignal.timeout(20000),
+              }).catch(() => null);
+              const pj = pr && pr.ok ? await pr.json().catch(() => null) : null;
+              if (!pj || !(pj.genesis_hash ?? '').includes('918abd58')) { log({ probeFail: endpoint }); continue; }
               const rt = await createDirectSessionRuntime({
                 api, signer: pair, miner, model, endpoint,
                 maxFlop: escrow, via: 'force', maxTokens: 8, indexerUrl: INDEXER, maxFeeMultiplierRaw,
