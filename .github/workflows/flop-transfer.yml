@@ -8,8 +8,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     env:
-      FLOP_KEYSTORE_JSON: ${{ secrets.FLOP_KEYSTORE_JSON }}
-      FLOP_KEY_PASSWORD: ${{ secrets.FLOP_KEY_PASSWORD }}
+      FLOP_SECRET_KEY: ${{ secrets.FLOP_SECRET_KEY }}
     steps:
       - uses: actions/setup-node@v4
         with:
@@ -27,17 +26,20 @@ jobs:
           const {cryptoWaitReady}=await import('@polkadot/util-crypto');
           const {ApiPromise,WsProvider}=await import('@polkadot/api');
           await cryptoWaitReady();
-          const json=JSON.parse(process.env.FLOP_KEYSTORE_JSON);
-          const pair=new Keyring({type:'sr25519',ss58Format:42}).addFromJson(json);
-          try{pair.decodePkcs8(process.env.FLOP_KEY_PASSWORD);}catch(e){log({err:'keystore password invalid',detail:String(e.message).slice(0,120)});process.exit(2);}
+          const secret=(process.env.FLOP_SECRET_KEY||'').trim();
+          if(!secret){log({err:'FLOP_SECRET_KEY empty'});process.exit(2);}
+          let pair;
+          try{pair=new Keyring({type:'sr25519',ss58Format:42}).addFromUri(secret);}
+          catch(e){log({err:'cannot derive from FLOP_SECRET_KEY',detail:String(e.message).slice(0,120)});process.exit(2);}
+          const dest='5G4Mk5ZNvpuNCvzHjAN1qXnBrhakvzUyiUoQjs1RApk5uNAz';
           log({from:pair.address});
+          if(pair.address===dest){log({err:'secret is destination wallet itself, nothing to transfer'});process.exit(3);}
           const api=await ApiPromise.create({provider:new WsProvider('wss://testnet.flop.network')});
           const acc=await api.query.system.account(pair.address);
           const free=BigInt(acc.data.free.toString());
           log({freeFlop:Number(free)/1e18});
-          const dest='5G4Mk5ZNvpuNCvzHjAN1qXnBrhakvzUyiUoQjs1RApk5uNAz';
           const amount=2500000000000000000n;
-          if(free<amount+100000000000000000n){log({err:'insufficient',freeFlop:Number(free)/1e18});await api.disconnect();process.exit(3);}
+          if(free<amount+100000000000000000n){log({err:'insufficient',freeFlop:Number(free)/1e18});await api.disconnect();process.exit(4);}
           const hash=await new Promise((res,rej)=>{
             api.tx.balances.transferKeepAlive(dest,amount).signAndSend(pair,({status,dispatchError,txHash})=>{
               if(dispatchError)rej(new Error(dispatchError.toString()));
