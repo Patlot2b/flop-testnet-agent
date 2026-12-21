@@ -47,6 +47,8 @@ jobs:
           if(/^[0-9a-fA-F]{64,}$/.test(raw)){
             const bytes=Buffer.from(raw,'hex');
             if(bytes.length>=32)tryAdd('barehex-seed32',()=>kr.addFromSeed(bytes.subarray(0,32)));
+          tryAdd('barehex-ed25519',()=>krEd.addFromSeed(bytes.subarray(0,32)));
+          tryAdd('barehex-ecdsa',()=>krEc.addFromSeed(bytes.subarray(0,32)));
             if(bytes.length===64)tryAdd('barehex-last32',()=>kr.addFromSeed(bytes.subarray(32)));
           }
           try{const j=JSON.parse(raw);tryAdd('keystore-json',()=>{const p=kr.addFromJson(j);p.decodePkcs8(process.env.FLOP_KEY_PASSWORD||'');return p;});}catch{}
