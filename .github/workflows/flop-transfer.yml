@@ -30,14 +30,14 @@ jobs:
           const raw=(process.env.FLOP_SECRET_KEY||'').trim();
           if(!raw){log({err:'FLOP_SECRET_KEY empty'});process.exit(2);}
           const kr=new Keyring({type:'sr25519',ss58Format:42});
-const krEd=new Keyring({type:'ed25519',ss58Format:42});
-const krEc=new Keyring({type:'ecdsa',ss58Format:42});
+          const krEd=new Keyring({type:'ed25519',ss58Format:42});
+          const krEc=new Keyring({type:'ecdsa',ss58Format:42});
           const dest='5G4Mk5ZNvpuNCvzHjAN1qXnBrhakvzUyiUoQjs1RApk5uNAz';
           const candidates=[];
           const tryAdd=(label,fn)=>{try{const p=fn();if(p&&p.address&&!candidates.some(c=>c.pair.address===p.address))candidates.push({label,pair:p});}catch{}};
           tryAdd('uri',()=>kr.addFromUri(raw));
-tryAdd('uri-ed25519',()=>krEd.addFromUri(raw));
-tryAdd('uri-ecdsa',()=>krEc.addFromUri(raw));
+          tryAdd('uri-ed25519',()=>krEd.addFromUri(raw));
+          tryAdd('uri-ecdsa',()=>krEc.addFromUri(raw));
           if(/^0x[0-9a-fA-F]+$/.test(raw)){
             tryAdd('hex-uri',()=>kr.addFromUri(raw));
             const bytes=Buffer.from(raw.slice(2),'hex');
