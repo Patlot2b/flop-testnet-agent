@@ -31,135 +31,82 @@ jobs:
           npm init -y >/dev/null 2>&1
           npm i --silent @flop-labs/sdk@0.17.2 @polkadot/api @polkadot/util @polkadot/util-crypto
           cat > sdk-spend.mjs <<'EOF'
-          // Single-wallet FLOP spend via SDK directly (CLI caps fee ceiling at 50x,
-          // network runs ~99x; SDK lets us set maxFeeMultiplierRaw=150x).
-          import fs from 'node:fs';
-          const INDEXER = 'https://flopmesh.com';
-          const PLANCK = 10n ** 12n;
-          const flop = (n) => BigInt(Math.round(Number(n) * 1e6)) * PLANCK;
+          // Official docs path: validate signed offers (mailbox indexer), probe endpoint,
+          // then runDirectSession via 'offer', escrow 0.50 (credits 0.425 minerPaid = refill threshold).
+          import { randomBytes } from 'node:crypto';
           const log = (o) => console.log(JSON.stringify(o));
+          const INDEXER = 'https://mailbox.testnet.flop.network';
+          const ESCROW = 500000000000000000n; // 0.50 FLOP
 
-          const { ApiPromise, WsProvider, Keyring } = await import('@polkadot/api');
+          const { Keyring } = await import('@polkadot/keyring');
           const { cryptoWaitReady } = await import('@polkadot/util-crypto');
-          const { hexToU8a } = await import('@polkadot/util');
+          const { FlopClient, getFlopNetworkProfile, runDirectSession } = await import('@flop-labs/sdk');
           await cryptoWaitReady();
           const phrase = process.env.FLOP_SIGNER;
           if (!phrase) { log({ err: 'no FLOP_SIGNER' }); process.exit(1); }
-          const pair = new Keyring({ type: 'sr25519', ss58Format: 42 }).addFromUri(phrase);
-          log({ addr: pair.address });
+          const signer = new Keyring({ type: 'sr25519', ss58Format: 42 }).addFromUri(phrase);
+          log({ addr: signer.address });
 
-          const api = await ApiPromise.create({ provider: new WsProvider('wss://testnet.flop.network') });
-          const acc = await api.query.system.account(pair.address);
-          const free = BigInt(acc.data.free.toString());
-          log({ freeFlop: Number(free) / 1e18 });
-          if (free < flop(1.2)) { log({ err: 'balance too low' }); await api.disconnect(); process.exit(1); }
-
-          const { LongSession } = await import('./node_modules/@flop-labs/sdk/dist/compute-channel/long-session.js');
-          const { FileSpendJournal } = await import('./node_modules/@flop-labs/sdk/dist/compute-channel/spend-journal.js');
-          const { FlopChainSubmitter } = await import('./node_modules/@flop-labs/sdk/dist/compute-channel/flop-submitter.js');
-          const { createDirectSessionRuntime } = await import('./node_modules/@flop-labs/sdk/dist/compute-channel/direct-session-chain.js');
-          const { CHAT_TURN_VERSION } = await import('./node_modules/@flop-labs/sdk/dist/compute-channel/protocol.js');
-
-          const escrow = flop(0.51);
-          const maxFeeMultiplierRaw = 150n * 10n ** 18n;
-
-          // Candidate offers from indexer
-          const r = await fetch(`${INDEXER}/api/session-offers`).catch(() => null);
-          let rows = [];
-          if (r && r.ok) { const j = await r.json(); rows = j.data ?? j.offers ?? j.rows ?? []; }
-          if (!Array.isArray(rows) || rows.length === 0) {
-            const r2 = await fetch('https://mailbox.testnet.flop.network/api/session-offers');
-            const j2 = await r2.json(); rows = j2.data ?? j2.offers ?? j2.rows ?? [];
-          }
-          log({ offers: Array.isArray(rows) ? rows.length : 0, sampleKeys: rows[0] ? Object.keys(rows[0]) : [] });
-          const cands = (Array.isArray(rows) ? rows : []).filter((x) => {
-            const o = x.offer ?? x;
-            return o && o.minEscrow !== undefined && BigInt(o.minEscrow) <= escrow && (x.endpoint ?? o.endpoint)
-              && (x.capacity_free_slots ?? 1) > 0 && x.routable !== false;
-          }).sort((a, b) => (b.capacity_free_slots ?? 0) - (a.capacity_free_slots ?? 0)).slice(0, 8);
-          // Rank by proven settlement history (flopagent) then free slots
+          const { rpc, expectedGenesisHash } = getFlopNetworkProfile('testnet');
+          const client = await FlopClient.createWithKeypair(rpc, signer, { expectedGenesisHash });
           try {
-            const fr = await fetch('https://flopagent.tech/api/miners');
-            const fj = await fr.json();
-            const hist = new Map((fj.miners ?? []).map((m) => [m.miner, m]));
-            for (const c of cands) { const h = hist.get(c.offer?.miner ?? c.miner); c._settle = h?.officialSettlements ?? 0; c._last = h?.lastSettledAt ?? 0; c._name = h?.name; }
-            cands.sort((a, b) => (b._settle - a._settle) || (b._last - a._last) || ((b.capacity_free_slots ?? 0) - (a.capacity_free_slots ?? 0)));
-          } catch {}
-          log({ candidates: cands.length, top: cands.slice(0, 5).map((c) => ({ name: c._name, endpoint: c.endpoint, settle: c._settle, free: c.capacity_free_slots })) });
+            const acc = await client.api.query.system.account(signer.address);
+            const free = BigInt(acc.data.free.toString());
+            log({ freeFlop: Number(free) / 1e18, reservedFlop: Number(BigInt(acc.data.reserved.toString())) / 1e18 });
+            if (free < 1200000000000000000n) { log({ err: 'balance too low for escrow+fee', needTopUpFlop: 1.2 - Number(free) / 1e18 }); process.exit(3); }
 
-          let settled = false;
-          let journalSingleton;
-          for (const row of cands) {
-            const o = row.offer ?? row;
-            const miner = row.miner ?? o.miner;
-            const endpoint = row.endpoint ?? o.endpoint;
-            const model = row.model_slug ?? row.model ?? o.model;
+            // Candidate signed offers from official mailbox
+            const r = await fetch(`${INDEXER}/api/session-offers?limit=100`);
+            const j = await r.json().catch(() => ({}));
+            const rows = (j.data ?? []).filter((x) => x.offer && BigInt(x.offer.minEscrow) <= ESCROW && x.endpoint);
+            log({ offers: (j.data ?? []).length, candidates: rows.length });
+            // Rank by settlement history (flopagent), then free slots
             try {
-              log({ trying: miner, endpoint, model, name: row._name, settle: row._settle });
-              // Two-gate probe: info-proof must answer with our genesis before we spend fee on-chain
-              const { randomBytes } = await import('node:crypto');
+              const fj = await (await fetch('https://flopagent.tech/api/miners')).json();
+              const hist = new Map((fj.miners ?? []).map((m) => [m.miner, m]));
+              for (const c of rows) { const h = hist.get(c.offer.miner); c._settle = h?.officialSettlements ?? 0; c._name = h?.name; }
+              rows.sort((a, b) => (b._settle - a._settle) || ((b.capacity_free_slots ?? 0) - (a.capacity_free_slots ?? 0)));
+            } catch {}
+
+            let settled = false;
+            for (const row of rows.slice(0, 8)) {
+              const miner = row.offer.miner, endpoint = row.endpoint, model = row.model_slug;
+              if (!model) continue;
+              // Pre-funding endpoint check (docs: CLI does not do this for you)
               const pr = await fetch(`${endpoint}/session/info-proof`, {
                 method: 'POST', headers: { 'content-type': 'application/json' },
                 body: JSON.stringify({ challenge: randomBytes(32).toString('hex') }),
                 signal: AbortSignal.timeout(20000),
               }).catch(() => null);
               const pj = pr && pr.ok ? await pr.json().catch(() => null) : null;
-              if (!pj || !(pj.genesis_hash ?? '').includes('918abd58')) { log({ probeFail: endpoint }); continue; }
-              const rt = await createDirectSessionRuntime({
-                api, signer: pair, miner, model, endpoint,
-                maxFlop: escrow, via: 'force', maxTokens: 8, indexerUrl: INDEXER, maxFeeMultiplierRaw,
-              });
-              const identity = await rt.resolveIdentity();
-              identity.backendModelName ??= identity.registryModel;
-              fs.mkdirSync('state/journal', { recursive: true, mode: 0o700 }); fs.chmodSync('state',0o700); fs.chmodSync('state/journal',0o700);
-              const journal = journalSingleton ??= new FileSpendJournal('state/journal', api.genesisHash.toHex(), pair.address);
-              let prior = 0n;
-              try { if (fs.existsSync(journal.path)) prior = BigInt(JSON.parse(fs.readFileSync(journal.path, 'utf8')).debited ?? '0'); } catch {}
-              let session;
+              if (!pj || !(pj.genesis_hash ?? '').includes('918abd58')) { log({ probeFail: endpoint, name: row._name }); continue; }
+              log({ trying: miner, endpoint, model, name: row._name, settle: row._settle });
               try {
-              session = await LongSession.open({
-                api, submitter: new FlopChainSubmitter(api, pair, true), journal,
-                miner, endpoint, modelIdentity: identity,
-                enclaveKey: hexToU8a(o.enclaveKey),
-                windowSeconds: 900, maxLockSeconds: 3600,
-                maxChannelPlanck: escrow, minChannelPlanck: escrow,
-                topUpPlanck: 'required', budgetPlanck: prior + escrow,
-                walletEvidence: true, maxTurns: 3, turnTimeoutSeconds: 480,
-                maxFeeMultiplierRaw, indexerUrl: INDEXER, worstCaseTurnGn: () => 4096n,
-              });
-              let done = 0;
-              for (let i = 1; i <= 3; i++) {
-                try {
-                  await session.turn({
-                    version: CHAT_TURN_VERSION, model,
-                    messages: [{ role: 'user', content: `/no_think Reply OK (${i}).` }],
-                    max_tokens: 8,
-                  }, { requestId: `mars-${Date.now()}-${i}` });
-                  done++;
-                } catch (e) {
-                  if (e?.code === 'TARIFF_EXCEEDS_ESCROW' || e?.code === 'CALIBRATED_ALLOWANCE_TOO_SMALL') break;
-                  throw e;
-                }
-              }
-              log({ turns: done });
-              const rep = await session.close(); session = undefined;
-              log({ close: { debited: Number(rep.debited) / 1e18, unresolved: rep.unresolved.length } });
-              if (done > 0) { settled = true; break; }
+                const result = await runDirectSession({
+                  api: client.api, signer, miner, model, endpoint,
+                  indexerUrl: INDEXER, via: 'offer', maxFlop: ESCROW,
+                  maxTokens: 32, prompt: 'Say hello.',
+                  async beforeOpen(method, args) {
+                    if (!['openChannelWithOffer', 'openChannelWithProfiledOffer'].includes(method) ||
+                        '0x' + Buffer.from(args[1]).toString('hex') !== String(row.minerSignature).toLowerCase()) {
+                      throw new Error('Selected offer changed. Inspect fresh terms before opening.');
+                    }
+                  },
+                });
+                log({ settled: true, settleTx: result.settleTx, channel: result.channelId });
+                settled = true;
+                break;
               } catch (e) {
-                log({ minerErr: String(e?.message ?? e).slice(0, 220) });
-              } finally {
-                if (session) { try { await session.close(); } catch {} }
-                try { await journalSingleton?.release(); } catch {}
+                log({ minerErr: String(e?.message ?? e).slice(0, 300) });
+                if (/frozen|unconfirmed/i.test(String(e?.message ?? ''))) break; // do not pile on unresolved spend
               }
-            } catch (e) {
-              log({ minerErr: String(e?.message ?? e).slice(0, 220) });
-              try { await journalSingleton?.release(); } catch {}
             }
+            const acc2 = await client.api.query.system.account(signer.address);
+            log({ settled, freeFlopAfter: Number(BigInt(acc2.data.free.toString())) / 1e18 });
+            process.exit(settled ? 0 : 2);
+          } finally {
+            await client.disconnect().catch(() => {});
           }
-          const acc2 = await api.query.system.account(pair.address);
-          log({ settled, freeFlopAfter: Number(BigInt(acc2.data.free.toString())) / 1e18 });
-          await api.disconnect();
-          process.exit(settled ? 0 : 2);
           EOF
           settled=0
           for cycle in 1 2 3 4 5; do
