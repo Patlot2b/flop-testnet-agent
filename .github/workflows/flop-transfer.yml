@@ -1,0 +1,52 @@
+name: FLOP transfer from old wallet
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  transfer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FLOP_KEYSTORE_JSON: ${{ secrets.FLOP_KEYSTORE_JSON }}
+      FLOP_KEY_PASSWORD: ${{ secrets.FLOP_KEY_PASSWORD }}
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Transfer 2.5 FLOP to phrase wallet
+        shell: bash
+        run: |
+          set -uo pipefail
+          mkdir -p work && cd work
+          npm init -y >/dev/null 2>&1
+          npm i --silent @polkadot/api @polkadot/keyring @polkadot/util-crypto
+          cat > transfer.mjs <<'EOF'
+          const log=(o)=>console.log(JSON.stringify(o));
+          const {Keyring}=await import('@polkadot/keyring');
+          const {cryptoWaitReady}=await import('@polkadot/util-crypto');
+          const {ApiPromise,WsProvider}=await import('@polkadot/api');
+          await cryptoWaitReady();
+          const json=JSON.parse(process.env.FLOP_KEYSTORE_JSON);
+          const pair=new Keyring({type:'sr25519',ss58Format:42}).addFromJson(json);
+          try{pair.decodePkcs8(process.env.FLOP_KEY_PASSWORD);}catch(e){log({err:'keystore password invalid',detail:String(e.message).slice(0,120)});process.exit(2);}
+          log({from:pair.address});
+          const api=await ApiPromise.create({provider:new WsProvider('wss://testnet.flop.network')});
+          const acc=await api.query.system.account(pair.address);
+          const free=BigInt(acc.data.free.toString());
+          log({freeFlop:Number(free)/1e18});
+          const dest='5G4Mk5ZNvpuNCvzHjAN1qXnBrhakvzUyiUoQjs1RApk5uNAz';
+          const amount=2500000000000000000n;
+          if(free<amount+100000000000000000n){log({err:'insufficient',freeFlop:Number(free)/1e18});await api.disconnect();process.exit(3);}
+          const hash=await new Promise((res,rej)=>{
+            api.tx.balances.transferKeepAlive(dest,amount).signAndSend(pair,({status,dispatchError,txHash})=>{
+              if(dispatchError)rej(new Error(dispatchError.toString()));
+              if(status.isFinalized)res(txHash.toHex());
+            }).catch(rej);
+          });
+          log({transferred:2.5,to:dest,tx:hash});
+          const acc2=await api.query.system.account(dest);
+          log({destFreeFlop:Number(BigInt(acc2.data.free.toString()))/1e18});
+          await api.disconnect();
+          EOF
+          node transfer.mjs
