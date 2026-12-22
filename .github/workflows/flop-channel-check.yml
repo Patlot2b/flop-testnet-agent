@@ -1,0 +1,17 @@
+name: FLOP channel check
+on:
+  workflow_dispatch:
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: List channels for agent wallet
+        run: |
+          npx --yes --package "@flop-labs/cli@0.13.0" flop --network testnet --rpc-timeout 60000 channel list --agent 5G4Mk5ZNvpuNCvzHjAN1qXnBrhakvzUyiUoQjs1RApk5uNAz --include-closed --json || true
+      - name: Fee multiplier
+        run: |
+          curl -s -H 'Content-Type: application/json' --data '{"jsonrpc":"2.0","id":1,"method":"state_call","params":["TransactionPaymentApi_query_info","0x",null]}' https://testnet.flop.network/ | head -c 500; echo
+          curl -s https://faucet.flop.network/limits | head -c 1000; echo
